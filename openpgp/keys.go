@@ -494,14 +494,37 @@ func ReadEntity(packets *packet.Reader) (*Entity, error) {
 
 	var revocations []*packet.Signature
 	var directSignatures []*packet.Signature
+	var ignoreSigs bool
 EachPacket:
 	for {
-		p, err := packets.Next()
+		p, err := packets.NextWithUnsupported()
 		if err == io.EOF {
 			break
 		} else if err != nil {
 			return nil, err
 		}
+
+		if up, ok := p.(*packet.UnsupportedPacket); ok {
+			switch k := up.IncompletePacket.(type) {
+			case *packet.PublicKey:
+				if !k.IsSubkey {
+					packets.Unread(p)
+					break EachPacket
+				}
+				ignoreSigs = true
+			case *packet.PrivateKey:
+				if !k.IsSubkey {
+					packets.Unread(p)
+					break EachPacket
+				}
+				ignoreSigs = true
+			}
+			continue
+		}
+		if _, ok := p.(*packet.Signature); ok && ignoreSigs {
+			continue
+		}
+		ignoreSigs = false
 
 		switch pkt := p.(type) {
 		case *packet.UserId:
@@ -592,11 +615,19 @@ func addUserID(e *Entity, packets *packet.Reader, pkt *packet.UserId) error {
 	identity.UserId = pkt
 
 	for {
-		p, err := packets.Next()
+		p, err := packets.NextWithUnsupported()
 		if err == io.EOF {
 			break
 		} else if err != nil {
 			return err
+		}
+
+		if up, ok := p.(*packet.UnsupportedPacket); ok {
+			if _, ok := up.IncompletePacket.(*packet.Signature); ok {
+				continue
+			}
+			packets.Unread(p)
+			break
 		}
 
 		sig, ok := p.(*packet.Signature)
@@ -638,11 +669,19 @@ func addSubkey(e *Entity, packets *packet.Reader, pub *packet.PublicKey, priv *p
 	subKey.PrivateKey = priv
 
 	for {
-		p, err := packets.Next()
+		p, err := packets.NextWithUnsupported()
 		if err == io.EOF {
 			break
 		} else if err != nil {
 			return errors.StructuralError("subkey signature invalid: " + err.Error())
+		}
+
+		if up, ok := p.(*packet.UnsupportedPacket); ok {
+			if _, ok := up.IncompletePacket.(*packet.Signature); ok {
+				continue
+			}
+			packets.Unread(p)
+			break
 		}
 
 		sig, ok := p.(*packet.Signature)
